@@ -26,6 +26,7 @@
   --wa:#25d366;
   --ease:cubic-bezier(.22,.61,.36,1);--ease-out:cubic-bezier(.16,1,.3,1);
   --tshadow:0 1px 2px rgba(5,8,5,.95),0 3px 12px rgba(5,8,5,.78),0 10px 44px rgba(5,8,5,.8);
+  --tshadow-move:0 1px 2px rgba(5,8,5,.95),0 2px 10px rgba(5,8,5,.72);
   --display:"Fraunces",Georgia,serif;--body:"Source Sans 3","Segoe UI",system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace;
 }
 *{box-sizing:border-box}
@@ -105,7 +106,7 @@ body.paused *,body.paused *::before,body.paused *::after{animation-play-state:pa
 .cue svg{width:16px;height:16px;animation:cue 2.4s var(--ease) infinite}
 @keyframes cue{0%,100%{transform:translateY(0);opacity:.6}50%{transform:translateY(6px);opacity:1}}
 .stage.scrolled .cue{opacity:0}
-.band{position:absolute;inset:0;display:flex;align-items:center;padding:0 7vw;opacity:0;pointer-events:none;text-shadow:var(--tshadow)}
+.band{position:absolute;inset:0;display:flex;align-items:center;padding:0 7vw;opacity:0;visibility:hidden;pointer-events:none;text-shadow:var(--tshadow-move)}
 .band::before{content:"";position:absolute;inset:-4%;pointer-events:none;opacity:calc(.25 + .75*var(--k,1));background:radial-gradient(ellipse 60% 62% at 26% 50%,rgba(6,10,6,var(--sa,.66)) 0%,rgba(6,10,6,calc(var(--sa,.66)*.66)) 46%,rgba(6,10,6,0) 76%)}
 .band .in{position:relative;max-width:min(46vw,620px)}
 .band .kicker{margin-bottom:18px;text-shadow:none}
@@ -850,14 +851,17 @@ const bands = $$('.band').map(b => ({ el: b, a: +b.dataset.a, b: +b.dataset.b, r
 let heroOnScreen = true, scrubOn = false, started = false, loadK = 0, loadStart = 0;
 const heroProgress = () => { const range = hero.offsetHeight - innerHeight; return range > 0 ? clamp(-hero.getBoundingClientRect().top / range, 0, 1) : 0; };
 
-let seekBusy = false, pendingTime = null;
+const FPS = 24;
+let seekBusy = false, pendingTime = null, lastFrame = -1;
 function requestSeek(t) {
   if (!video.duration) return;
   if (seekBusy) { pendingTime = t; return; }
-  seekBusy = true; video.currentTime = t;
+  const frame = clamp(Math.floor(t * FPS), 0, Math.floor(video.duration * FPS) - 1);
+  if (frame === lastFrame) return;
+  lastFrame = frame; seekBusy = true; video.currentTime = (frame + 0.5) / FPS;
 }
 video.addEventListener('seeked', () => { seekBusy = false; if (pendingTime !== null) { const t = pendingTime; pendingTime = null; requestSeek(t); } });
-video.addEventListener('error', () => { seekBusy = false; pendingTime = null; failVideo(); });
+video.addEventListener('error', () => { seekBusy = false; pendingTime = null; lastFrame = -1; failVideo(); });
 
 function updateCaptions(p) {
   for (const bd of bands) {
@@ -865,7 +869,7 @@ function updateCaptions(p) {
     let op = (bd.a === 0 ? 1 : smoothstep(p, bd.a, bd.a + f)) * (bd.b >= 1 ? 1 : (1 - smoothstep(p, bd.b - f, bd.b)));
     if (bd.a > 0 && p < bd.a) op = 0; if (bd.b < 1 && p > bd.b) op = 0;
     op = Math.round(op * 100) / 100;
-    if (op !== bd.op) { bd.op = op; bd.el.style.opacity = op; }
+    if (op !== bd.op) { bd.op = op; bd.el.style.opacity = op; bd.el.style.visibility = op > 0 ? 'visible' : 'hidden'; }
     let k = clamp((p - bd.a) / (bd.ramp || Math.min(0.025, (bd.b - bd.a) * 0.35)), 0, 1);
     if (bd.a === 0) k = Math.max(k, loadK);
     if (Math.abs(k - bd.k) > 0.008 || (k === 1 && bd.k !== 1) || (k === 0 && bd.k !== 0)) {
@@ -896,15 +900,12 @@ new IntersectionObserver(([e]) => { heroOnScreen = e.isIntersecting; if (heroOnS
 function initHeroOnce() {
   if (started) return; started = true;
   poster.style.backgroundImage = "url('assets/hero-poster.jpg')";
-  let go = false;
-  const start = () => { if (go) return; go = true; loadHeroBlob().catch(failVideo); };
-  const img = new Image(); img.onload = start; img.onerror = start; img.src = 'assets/hero-poster.jpg';
-  setTimeout(start, 4000);
+  loadHeroBlob().catch(failVideo);
 }
 async function loadHeroBlob() {
   const ctrl = new AbortController();
   let watchdog = setTimeout(() => ctrl.abort(), 20000);
-  const res = await fetch(VIDEO_URL, { priority: 'low', signal: ctrl.signal });
+  const res = await fetch(VIDEO_URL, { priority: 'high', signal: ctrl.signal });
   if (!res.ok) throw new Error('video ' + res.status);
   const total = Number(res.headers.get('Content-Length')) || VIDEO_BYTES;
   const reader = res.body.getReader(); const chunks = []; let got = 0, lastRing = 0;
